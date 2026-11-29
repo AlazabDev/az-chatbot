@@ -1,6 +1,8 @@
 // WhatsApp Cloud API webhook: GET verification challenge + POST event processing.
 // Inbound messages create contacts/conversations/messages; media is archived to MinIO.
 import { adminClient, archiveMedia } from "../_shared/wa.ts";
+import { getMetaAppSecret } from "../_shared/meta-env.ts";
+import { verifyMetaSignature } from "../_shared/meta-signature.mjs";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -10,6 +12,8 @@ const cors = {
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 }
+
+const MAX_WEBHOOK_BODY_BYTES = 2 * 1024 * 1024;
 
 interface WaMessage {
   from: string;
@@ -185,7 +189,18 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
 
   try {
-    const body = await req.json() as { object?: string; entry?: { changes?: { value?: ChangeValue; field?: string }[] }[] };
+    const declaredLength = Number(req.headers.get("content-length") || 0);
+    if (declaredLength > MAX_WEBHOOK_BODY_BYTES) return json({ error: "Payload too large" }, 413);
+    const rawBody = await req.text();
+    if (new TextEncoder().encode(rawBody).byteLength > MAX_WEBHOOK_BODY_BYTES)
+      return json({ error: "Payload too large" }, 413);
+    const validSignature = await verifyMetaSignature(
+      rawBody,
+      req.headers.get("x-hub-signature-256"),
+      getMetaAppSecret(),
+    );
+    if (!validSignature) return json({ error: "Invalid signature" }, 403);
+    const body = JSON.parse(rawBody) as { object?: string; entry?: { changes?: { value?: ChangeValue; field?: string }[] }[] };
     if (body.object !== "whatsapp_business_account") return json({ received: true });
 
     for (const entry of body.entry ?? []) {

@@ -6,7 +6,7 @@ const TTL_SECONDS = 30 * 24 * 60 * 60;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function signingKey(): string {
-  const key = process.env.CHAT_GATEWAY_HASH_SECRET || process.env.THREAD_SIGNING_SECRET;
+  const key = process.env.CHAT_GATEWAY_HASH_SECRET;
   if (!key || key.length < 32) throw new Error("Guest session signing key must be at least 32 characters");
   return key;
 }

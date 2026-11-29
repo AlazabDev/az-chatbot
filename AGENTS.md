@@ -38,3 +38,6 @@ use the editor.
 - Legacy Azure settings never persist private API keys in browser storage; production credentials belong in server secrets.
 - Content routes use per-page metadata, sharing the pageHead helper when no custom metadata exists.
 - Keep the OpenAI v4 SDK installed for type resolution of the preserved legacy Supabase edge-runtime declarations; it is not the application's chat provider.
+- Guest and conversation signatures use separate, dedicated server secrets; never fall back to a general database credential.
+- WhatsApp media downloads share a bounded reader and strict MIME allowlist across archive, sync, webhook, and worker paths.
+- Tenant webhook URLs are validated both when configured and immediately before delivery, because stored destinations can outlive validation code.

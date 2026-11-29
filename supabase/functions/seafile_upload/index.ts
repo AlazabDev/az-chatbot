@@ -1,7 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { getMetaApiVersion, requireMetaAccessToken } from "../_shared/meta-env.ts";
-
-const MAX_FILE_BYTES = 20 * 1024 * 1024;
+import { hasExpectedFileSignature, readBoundedMedia, validateMediaMimeAndSize } from "../_shared/wa-media-validation.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -57,6 +56,7 @@ Deno.serve(async (req) => {
 
     const body = await req.json();
     const { tenant_id, media_id, file_name, mime_type, message_id, file_url } = body;
+    let validatedMime: unknown = mime_type;
 
     if (!tenant_id) return json({ error: "tenant_id is required" }, 400);
 
@@ -84,25 +84,29 @@ Deno.serve(async (req) => {
       const mediaInfo = await mediaInfoRes.json();
 
       if (!mediaInfo.url) {
-        return json({ error: "Failed to get media URL from Meta", details: mediaInfo }, 502);
+        return json({ error: "Failed to get media URL from Meta" }, 502);
       }
 
       // Download actual file
       const fileRes = await fetch(mediaInfo.url, {
         headers: { Authorization: `Bearer ${waAccessToken}` },
+        redirect: "error",
       });
 
       if (!fileRes.ok) {
         return json({ error: "Failed to download media from Meta" }, 502);
       }
 
-      const waLength = Number(fileRes.headers.get("content-length") || 0);
-      if (waLength > MAX_FILE_BYTES) return json({ error: "Media too large" }, 413);
-      fileBytes = new Uint8Array(await fileRes.arrayBuffer());
-      if (fileBytes.byteLength > MAX_FILE_BYTES) return json({ error: "Media too large" }, 413);
+      const actualMime = validateMediaMimeAndSize(
+        mediaInfo.mime_type,
+        typeof mediaInfo.file_size === "number" ? mediaInfo.file_size : undefined,
+      );
+      fileBytes = await readBoundedMedia(fileRes, actualMime);
+      if (!hasExpectedFileSignature(fileBytes, actualMime)) return json({ error: "File content does not match its type" }, 415);
 
       // Generate file extension from mime
-      const ext = getExtFromMime(mime_type || mediaInfo.mime_type || "");
+      validatedMime = actualMime;
+      const ext = getExtFromMime(actualMime);
       if (!file_name) {
         actualFileName = `wa_${media_id.substring(0, 10)}_${Date.now()}${ext}`;
       }
@@ -116,10 +120,10 @@ Deno.serve(async (req) => {
       if (!fileRes.ok) {
         return json({ error: "Failed to download file from URL" }, 502);
       }
-      const sourceLength = Number(fileRes.headers.get("content-length") || 0);
-      if (sourceLength > MAX_FILE_BYTES) return json({ error: "File too large" }, 413);
-      fileBytes = new Uint8Array(await fileRes.arrayBuffer());
-      if (fileBytes.byteLength > MAX_FILE_BYTES) return json({ error: "File too large" }, 413);
+      const actualMime = validateMediaMimeAndSize(mime_type || fileRes.headers.get("content-type"));
+      fileBytes = await readBoundedMedia(fileRes, actualMime);
+      if (!hasExpectedFileSignature(fileBytes, actualMime)) return json({ error: "File content does not match its type" }, 415);
+      validatedMime = actualMime;
     } else {
       return json({ error: "media_id or file_url is required" }, 400);
     }
@@ -163,7 +167,7 @@ Deno.serve(async (req) => {
     const formData = new FormData();
     formData.append(
       "file",
-      new Blob([fileBytes], { type: mime_type || "application/octet-stream" }),
+      new Blob([fileBytes], { type: typeof validatedMime === "string" ? validatedMime : "application/octet-stream" }),
       actualFileName,
     );
     formData.append("parent_dir", folderPath);
@@ -214,7 +218,7 @@ Deno.serve(async (req) => {
         file_name: actualFileName,
         seafile_path: seafilePath,
         size_bytes: fileBytes.length,
-        mime_type: mime_type || null,
+        mime_type: validatedMime || null,
         media_id: media_id || null,
       },
     });

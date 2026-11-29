@@ -293,7 +293,10 @@ Deno.serve(async (req: Request) => {
       } catch (err) {
         failedCount++;
         results.push({ contactId: contact.id, status: "failed", error: String(err) });
-        console.error(`❌ Failed to send to ${contact.phone_e164}:`, err);
+        console.error("Broadcast recipient failed", {
+          contactId: contact.id,
+          error: err instanceof Error ? err.message : "Unknown send error",
+        });
       }
     }
 

@@ -34,9 +34,29 @@ Deno.serve(async (req) => {
     if (authErr || !user) return json({ error: "Unauthorized" }, 401);
 
     const { tenant_id, phone_number_id } = await req.json();
-    if (!tenant_id || !phone_number_id) {
+    if (typeof tenant_id !== "string" || !/^[0-9a-f-]{36}$/i.test(tenant_id) ||
+        typeof phone_number_id !== "string" || !/^\d{6,32}$/.test(phone_number_id)) {
       return json({ error: "tenant_id and phone_number_id are required" }, 400);
     }
+
+    const serviceClient = createClient(supabaseUrl, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data: membership, error: membershipError } = await serviceClient
+      .from("tenant_members")
+      .select("user_id")
+      .eq("tenant_id", tenant_id)
+      .eq("user_id", user.id)
+      .maybeSingle();
+    if (membershipError || !membership) return json({ error: "Forbidden" }, 403);
+
+    const { data: ownedNumber, error: numberError } = await serviceClient
+      .from("wa_numbers")
+      .select("id")
+      .eq("tenant_id", tenant_id)
+      .eq("phone_number_id", phone_number_id)
+      .maybeSingle();
+    if (numberError || !ownedNumber) return json({ error: "Forbidden" }, 403);
 
     const waAccessToken = requireMetaAccessToken();
     const apiVersion = getMetaApiVersion();

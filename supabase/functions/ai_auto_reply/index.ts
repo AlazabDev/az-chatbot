@@ -245,7 +245,7 @@ Deno.serve(async (req: Request) => {
       timestamp: new Date().toISOString(),
     });
 
-    console.log(`✅ AI reply sent to ${fromPhone} in conv ${convId}`);
+    console.log("AI reply sent", { conversationId: convId, responseLength: aiReply.length });
     return json({ success: true, reply: aiReply });
   } catch (err) {
     console.error("❌ ai_auto_reply error:", err);
