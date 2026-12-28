@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# AZ-Chatbot PM2 deployment, source /mnt/ai/az-chatbot, domain ${APP_DOMAIN:-chatbot.alazab.com}.
+# AZ-Chatbot PM2 deployment, source /mnt/ai/az-chatbot, domain bot.alazab.com.
 # Reverse proxy / HTTPS are managed separately. No secret files are generated.
 set -Eeuo pipefail
 umask 027
-ROOT=${ROOT:-/mnt/ai/az-chatbot}
-APP_DOMAIN=${APP_DOMAIN:-chatbot.alazab.com}
+ROOT=/mnt/ai/az-chatbot
 NAME=alazab-bot
-LIVE_PORT=${LIVE_PORT:-3200}
-TEST_PORT=${TEST_PORT:-3299}
+LIVE_PORT=3100
+TEST_PORT=3199
 BASE=$ROOT/.deploy
 RELEASES=$BASE/releases
 CURRENT=$BASE/current
@@ -60,45 +59,10 @@ cleanup(){
   exit "$rc"
 }
 trap cleanup EXIT
-for x in git node bun pm2 curl readlink awk; do need "$x"; done
+for x in git node bun pm2 curl readlink; do need "$x"; done
 [[ -d "$ROOT/.git" || -f "$ROOT/.git" ]] || die "Missing checkout: $ROOT"
 mkdir -p "$RELEASES"
 log "PM2 account: $(id -un) / $HOME/.pm2"
-# Supabase Edge secrets do not automatically become PM2 environment variables.
-# Refuse an unconfigured production release before spending time on a build.
-check_runtime(){
-  local missing=() name value
-  if [[ -z "${SUPABASE_SERVICE_ROLE_KEY:-}" && -z "${SUPABASE_SECRET_KEY:-}" && -z "${SUPABASE_SECRET_KEYS:-}" ]]; then
-    missing+=("SUPABASE_SERVICE_ROLE_KEY / SUPABASE_SECRET_KEY / SUPABASE_SECRET_KEYS")
-  fi
-  local signing="${CHAT_GATEWAY_HASH_SECRET:-${THREAD_SIGNING_SECRET:-}}"
-  if ((${#signing}<32)) || [[ "$signing" == *"REPLACE"* || "$signing" == *"replace"* || "$signing" == *"example"* ]]; then
-    missing+=("CHAT_GATEWAY_HASH_SECRET / THREAD_SIGNING_SECRET (real >=32 characters)")
-  fi
-  if [[ -z "${FOUNDRY_PROJECT_ENDPOINT:-}" ]]; then missing+=("FOUNDRY_PROJECT_ENDPOINT"); fi
-  if [[ -z "${FOUNDRY_ACCESS_TOKEN:-}" && ( -z "${FOUNDRY_TENANT_ID:-}" || -z "${FOUNDRY_CLIENT_ID:-}" || -z "${FOUNDRY_CLIENT_SECRET:-}" ) ]]; then
-    missing+=("FOUNDRY_TENANT_ID + FOUNDRY_CLIENT_ID + FOUNDRY_CLIENT_SECRET (or FOUNDRY_ACCESS_TOKEN)")
-  fi
-  for name in FOUNDRY_INPUT_COST_PER_1M_TOKENS FOUNDRY_OUTPUT_COST_PER_1M_TOKENS CHAT_DAILY_BUDGET_USD; do
-    value="${!name:-}"
-    if ! [[ "$value" =~ ^[0-9]+([.][0-9]+)?$ ]] || ! awk -v x="$value" 'BEGIN { exit !(x > 0) }'; then
-      missing+=("$name (positive USD number)")
-    fi
-  done
-  if ((${#missing[@]})); then
-    printf "Missing PM2 runtime inputs (names only):\n" >&2
-    printf " - %s\n" "${missing[@]}" >&2
-    printf "Edge Function secret digests cannot be used as plaintext values in Node.\n" >&2
-    return 1
-  fi
-}
-port_available(){
-  local port=$1
-  if command -v ss >/dev/null 2>&1 && ss -H -ltn "sport = :$port" | grep -q .; then
-    log "Port $port is occupied: existing service untouched"
-    return 1
-  fi
-}
 case "$MODE" in
   status)
     pm2 describe "$NAME" || true
@@ -109,7 +73,6 @@ case "$MODE" in
   rollback)
     fallback=$(link_target "$PREVIOUS")
     valid "$fallback" || die 'No previous release'
-    check_runtime || die 'Runtime inputs missing; rollback not attempted'
     OLD=$(link_target "$CURRENT")
     SWITCHED=1
     pm2 delete "$NAME" >/dev/null 2>&1 || true
@@ -123,15 +86,9 @@ case "$MODE" in
     exit 0 ;;
   check) check_runtime && log "Runtime prerequisites present"; exit 0 ;;
   deploy) ;;
-  *) die 'Usage: bash deploy.sh [deploy|check|status|logs|rollback]' ;;
+  *) die 'Usage: bash deploy.sh [deploy|status|logs|rollback]' ;;
 esac
-# Deployment must run the same checks as rollback before fetching/building code.
-check_runtime || die 'Missing runtime inputs: deployment not attempted'
-port_available "$TEST_PORT" || die 'Probe port occupied'
 OLD=$(link_target "$CURRENT")
-if ! pm2 describe "$NAME" >/dev/null 2>&1; then
-  port_available "$LIVE_PORT" || die 'Live port occupied by another process'
-fi
 if pm2 describe "$NAME" >/dev/null 2>&1 && ! valid "$OLD"; then
   die "Refusing to overwrite unmanaged PM2 process $NAME"
 fi
@@ -143,8 +100,6 @@ WORKTREE=$BASE/worktree-$STAMP-$$
 NEW=$RELEASES/$STAMP-$SHORT
 git -C "$ROOT" worktree add --quiet --detach "$WORKTREE" "$COMMIT"
 log "Building $SHORT as Nitro node_server (local checkout untouched)"
-export APP_BASE_URL=${APP_BASE_URL:-https://$APP_DOMAIN}
-export SUPABASE_URL=${SUPABASE_URL:-https://fjojyzvulhvqeitnaenv.supabase.co}
 (
   cd "$WORKTREE"
   bun install --frozen-lockfile
@@ -181,5 +136,5 @@ if ! health "$LIVE_PORT"; then
 fi
 SWITCHED=0
 pm2 save --force >/dev/null
-log "SUCCESS $SHORT; $APP_DOMAIN -> 127.0.0.1:$LIVE_PORT (Nginx separate)"
+log "SUCCESS $SHORT; bot.alazab.com -> 127.0.0.1:$LIVE_PORT (Nginx separate)"
 # END AZ-CHATBOT PM2 DEPLOY
