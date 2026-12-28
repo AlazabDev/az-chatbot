@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { Bot, Plus, Save, Trash2, Loader2, Star, AlertTriangle, CheckCircle2 } from "lucide-react";
-import { listAgents, saveAgent, deleteAgent, type BotAgent } from "@/lib/agents.functions";
+import { listAgents, saveAgent, deleteAgent, getOllamaStatus, testOllamaInference, type BotAgent } from "@/lib/agents.functions";
 
 export const Route = createFileRoute("/admin/agents")({
   head: () => pageHead("وكلاء البوت", "وكلاء البوت في منصة عزبوت للمحادثة وإدارة الوكلاء."),
@@ -17,7 +17,7 @@ const emptyDraft = (): Draft => ({
   id: "",
   name: "",
   description: "",
-  provider: "foundry",
+  provider: "ollama",
   agent_name: "",
   agent_version: "1",
   deployment: "",
@@ -26,6 +26,7 @@ const emptyDraft = (): Draft => ({
   max_tokens: 800,
   is_default: false,
   is_active: true,
+  public_access: false,
   sort_order: 0,
 });
 
@@ -33,6 +34,10 @@ export function AgentsPage() {
   const qc = useQueryClient();
   const fetchAgents = useServerFn(listAgents);
   const persist = useServerFn(saveAgent);
+  const status = useServerFn(getOllamaStatus);
+  const runInference = useServerFn(testOllamaInference);
+  const testLocal = useMutation({ mutationFn: () => runInference() });
+  const local = useQuery({ queryKey: ["admin", "ollama"], queryFn: () => status() });
   const remove = useServerFn(deleteAgent);
 
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -81,6 +86,24 @@ export function AgentsPage() {
         </button>
       </div>
 
+      <section className="rounded-xl border border-black/10 bg-white p-4 text-sm">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 font-semibold">
+            {local.data?.ready ? <CheckCircle2 className="h-5 w-5 text-emerald-600" /> : <AlertTriangle className="h-5 w-5 text-amber-600" />}
+            Ollama — {local.isLoading ? "جارٍ الفحص" : local.data?.ready ? "النموذج الافتراضي متاح" : "غير جاهز"}
+          </div>
+          <button type="button" className="rounded-lg border px-3 py-1.5" onClick={() => void local.refetch()}>إعادة الفحص</button>
+        </div>
+        {local.data?.model && <p className="mt-2" dir="ltr">{local.data.model}</p>}
+        <p className="mt-2 text-muted-foreground">النماذج المثبتة: {local.data?.models.join("، ") || "—"}</p>
+        <button type="button" disabled={!local.data?.ready || testLocal.isPending} onClick={() => testLocal.mutate()}
+          className="mt-3 rounded-lg bg-[#030957] px-3 py-2 text-white disabled:opacity-50">
+          {testLocal.isPending ? "جارٍ اختبار النموذج…" : "اختبار استجابة فعلية"}
+        </button>
+        {testLocal.data && <p className="mt-2 text-emerald-700" role="status">{testLocal.data.reply} — {testLocal.data.latencyMs} ms</p>}
+        {testLocal.isError && <p role="alert" className="mt-2 text-red-700">فشل اختبار الاستجابة الفعلية</p>}
+      </section>
+
       {notice && (
         <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
           <CheckCircle2 className="h-4 w-4" /> {notice}
@@ -117,11 +140,10 @@ export function AgentsPage() {
                 onChange={(e) => setDraft({ ...draft, provider: e.target.value })}
                 className={inputCls}
               >
-                <option value="foundry">Azure AI Foundry Agent</option>
-                <option value="azure-openai">Azure OpenAI Deployment</option>
+                <option value="ollama">Ollama — محلي</option>
               </select>
             </Field>
-            <Field label="اسم الوكيل في Foundry" hint="مثال: az-agent-azabot">
+            <Field label="معرّف الوكيل" hint="مثال: az-agent-azabot">
               <input
                 value={draft.agent_name ?? ""}
                 onChange={(e) => setDraft({ ...draft, agent_name: e.target.value })}
@@ -137,13 +159,15 @@ export function AgentsPage() {
                 className={inputCls}
               />
             </Field>
-            <Field label="اسم النشر (Deployment)" hint="لمزوّد Azure OpenAI">
+            <Field label="اسم النموذج المحلي" hint="اتركه فارغاً لاستخدام النموذج الافتراضي على الخادم">
               <input
+                list="ollama-models"
                 value={draft.deployment ?? ""}
                 onChange={(e) => setDraft({ ...draft, deployment: e.target.value })}
                 dir="ltr"
                 className={inputCls}
               />
+              <datalist id="ollama-models">{local.data?.models.map(model => <option key={model} value={model} />)}</datalist>
             </Field>
             <Field label="ترتيب العرض">
               <input
@@ -213,6 +237,10 @@ export function AgentsPage() {
               />
               مفعّل
             </label>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={draft.public_access} onChange={(e) => setDraft({ ...draft, public_access: e.target.checked })} />
+              متاح للزوار
+            </label>
           </div>
 
           <div className="flex gap-2">
@@ -272,7 +300,7 @@ export function AgentsPage() {
                     )}
                   </div>
                   <div className="mt-1 truncate text-xs text-muted-foreground" dir="ltr">
-                    {a.provider} • {a.agent_name ?? a.deployment ?? "—"} • v{a.agent_version} • temp{" "}
+                    {a.provider === "foundry" ? "Ollama (إعداد سابق)" : a.provider} • {a.agent_name ?? a.deployment ?? "—"} • v{a.agent_version} • temp{" "}
                     {a.temperature}
                   </div>
                 </div>
@@ -282,7 +310,7 @@ export function AgentsPage() {
                     onClick={() => {
                       setNotice(null);
                       const { updated_at: _u, ...rest } = a;
-                      setDraft(rest);
+                      setDraft({ ...rest, provider: "ollama", deployment: rest.provider === "ollama" ? rest.deployment : "" });
                     }}
                     className="rounded-lg border border-black/10 bg-white px-3 py-1.5 text-xs font-medium hover:border-[#ffb900]"
                   >

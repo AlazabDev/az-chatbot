@@ -41,7 +41,7 @@ export function requireGuestIdentity(): string {
   setCookie(COOKIE, signGuestSession(visitorId, Date.now(), key), {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
-    sameSite: "strict",
+    sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
     path: "/",
     maxAge: TTL_SECONDS,
   });

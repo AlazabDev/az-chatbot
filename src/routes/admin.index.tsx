@@ -14,7 +14,8 @@ import {
   Loader2,
   AlertTriangle,
 } from "lucide-react";
-import { loadAzureConfig, loadTrainingExamples } from "@/lib/adminConfig";
+import { loadTrainingExamples } from "@/lib/adminConfig";
+import { getOllamaStatus } from "@/lib/agents.functions";
 import { getAdminOverview } from "@/lib/adminStats.functions";
 
 export const Route = createFileRoute("/admin/")({
@@ -23,8 +24,10 @@ export const Route = createFileRoute("/admin/")({
 });
 
 function AdminHome() {
-  const [connected, setConnected] = useState(false);
-  const [deployment, setDeployment] = useState("");
+  const fetchLocal = useServerFn(getOllamaStatus);
+  const local = useQuery({ queryKey: ["admin", "ollama"], queryFn: () => fetchLocal() });
+  const connected = local.data?.ready === true;
+  const deployment = local.data?.model;
   const [trainingCount, setTrainingCount] = useState(0);
 
   const fetchOverview = useServerFn(getAdminOverview);
@@ -35,9 +38,6 @@ function AdminHome() {
   });
 
   useEffect(() => {
-    const cfg = loadAzureConfig();
-    setConnected(Boolean(cfg.enabled && cfg.endpoint && cfg.apiKey && cfg.deployment));
-    setDeployment(cfg.deployment);
     setTrainingCount(loadTrainingExamples().length);
   }, []);
 
@@ -65,7 +65,7 @@ function AdminHome() {
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <StatCard
           label="حالة الاتصال"
-          value={connected ? "متصل بـ Azure OpenAI" : "غير مفعّل"}
+          value={connected ? "Ollama جاهز" : "غير جاهز"}
           hint={deployment ? `النشر: ${deployment}` : undefined}
           icon={
             connected ? (
@@ -144,10 +144,10 @@ function AdminHome() {
 
       <div className="grid gap-4 sm:grid-cols-3">
         <QuickLink
-          to="/admin/integration"
+          to="/admin/agents"
           icon={<Plug className="h-6 w-6 text-[#030957]" />}
-          title="إعداد Azure OpenAI"
-          desc="Endpoint و API Key وإعدادات النموذج."
+          title="إعداد Ollama"
+          desc="النماذج المحلية وإعدادات الوكلاء."
         />
         <QuickLink
           to="/admin/training"

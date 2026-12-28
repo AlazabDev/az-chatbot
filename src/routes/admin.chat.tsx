@@ -94,6 +94,7 @@ function AdminChatPage() {
           message: text,
           conversationId: threadId ?? "",
           files: attach,
+          agentId,
           metadata: { language: "ar", source: "web-widget", voiceEnabled: false },
         });
         setThreadId(res.conversationId);

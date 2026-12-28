@@ -47,7 +47,7 @@ export const Route = createFileRoute("/api/public/agents/$slug")({
           const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
           const { data: agent, error } = await supabaseAdmin.from("bot_agents")
             .select("id,agent_name")
-            .eq("provider", "foundry").eq("is_active", true).eq("public_access", true)
+            .in("provider", ["ollama", "foundry"]).eq("is_active", true).eq("public_access", true)
             .in("agent_name", [params.slug, params.slug.startsWith("az-agent-")
               ? params.slug : `az-agent-${params.slug}`]).limit(1).maybeSingle();
           if (error || !agent) return reply({ error: "AGENT_UNAVAILABLE", requestId }, 404, requestId);

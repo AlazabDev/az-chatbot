@@ -2,7 +2,6 @@ import { pageHead } from "@/lib/pageHead";
 import { createFileRoute, Link, Outlet, redirect } from "@tanstack/react-router";
 import {
   LayoutDashboard,
-  Plug,
   GraduationCap,
   BookOpen,
   ArrowLeft,
@@ -48,8 +47,7 @@ const navItems = [
   { to: "/admin/logs", label: "Logs", icon: ScrollText },
   { to: "/admin/settings", label: "الإعدادات", icon: Settings },
   { to: "/admin/analytics", label: "Analytics", icon: BarChart3 },
-  { to: "/admin/integration", label: "إعدادات Azure OpenAI", icon: Plug },
-  { to: "/admin/foundry", label: "وكلاء Microsoft Foundry", icon: Bot },
+  { to: "/admin/agents", label: "وكلاء Ollama", icon: Bot },
 ];
 
 function AdminLayout() {

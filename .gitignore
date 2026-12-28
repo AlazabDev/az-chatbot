@@ -33,3 +33,8 @@ dist-ssr
 
 # Immutable PM2 deployment artifacts (never commit releases)
 .deploy/
+
+# Server environment (never commit credentials)
+.env
+.env.*
+!.env.example

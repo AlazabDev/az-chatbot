@@ -187,9 +187,9 @@ function KnowledgePage() {
     try {
       const res = await callAzureOpenAI({
         data: {
-          endpoint: cfg.endpoint,
-          apiKey: cfg.apiKey,
-          deployment: cfg.deployment,
+          endpoint: "",
+          apiKey: "",
+          deployment: "",
           apiVersion: cfg.apiVersion,
           temperature: cfg.temperature,
           maxTokens: cfg.maxTokens,
@@ -210,7 +210,7 @@ function KnowledgePage() {
     }
   };
 
-  const ready = cfg && cfg.endpoint && cfg.apiKey && cfg.deployment;
+  const ready = Boolean(cfg);
 
   return (
     <div className="mx-auto grid max-w-6xl gap-6 lg:grid-cols-[1fr,360px]">
@@ -245,7 +245,7 @@ function KnowledgePage() {
         {!ready && (
           <div className="mx-5 mt-4 flex items-start gap-2 rounded-lg border border-yellow-200 bg-yellow-50 p-3 text-xs text-yellow-800">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            أكمل إعدادات Azure OpenAI من صفحة إعدادات التكامل قبل بدء المحادثة.
+            جارٍ تحميل إعدادات المحادثة المحلية.
           </div>
         )}
 

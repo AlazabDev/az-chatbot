@@ -1,3 +1,4 @@
+import { getRequest } from "@tanstack/react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireGuestIdentity } from "@/lib/guestSession.server";
@@ -12,11 +13,14 @@ type Stored = { id: string; role: "user" | "assistant"; content: string; timesta
 export const getGuestHistory = createServerFn({ method: "POST" })
   .inputValidator((raw: { agentId: string }) => input.parse(raw))
   .handler(async ({ data }) => {
+    const request = getRequest();
+    const origin = request.headers.get("origin");
+    if ((origin && origin !== new URL(request.url).origin) || request.headers.get("sec-fetch-site") === "cross-site") throw new Error("FORBIDDEN_ORIGIN");
     const visitor = requireGuestIdentity();
     const id = data.agentId;
     const resolved = UUID.test(id) ? id : (id.startsWith("az-agent-") ? id : "az-agent-" + id);
     const base = supabaseAdmin.from("bot_agents").select("id")
-      .eq("provider", "foundry").eq("is_active", true).eq("public_access", true);
+      .in("provider", ["ollama", "foundry"]).eq("is_active", true).eq("public_access", true);
     const { data: agent, error } = UUID.test(id)
       ? await base.eq("id", resolved).maybeSingle()
       : await base.eq("agent_name", resolved).maybeSingle();

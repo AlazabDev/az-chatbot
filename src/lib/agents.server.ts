@@ -26,6 +26,7 @@ export async function resolveAgent(agentId?: string | null): Promise<AgentConfig
       .select(
         "id,name,provider,agent_name,agent_version,deployment,system_prompt,temperature,max_tokens,is_active",
       )
+      .in("provider", ["ollama", "foundry"])
       .eq("is_active", true)
       .eq("public_access", true)
       .limit(1);

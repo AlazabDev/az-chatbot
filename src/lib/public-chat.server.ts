@@ -1,7 +1,7 @@
 import { signConversation, verifyConversation } from "@/lib/threadTokens.server";
 import { getRequest } from "@tanstack/react-start/server";
 import { createHmac } from "node:crypto";
-import { foundryRequest } from "@/lib/foundry-transport.server";
+import { ollamaChat, LOCAL_AGENT_PROVIDERS, type LocalMessage } from "@/lib/ollama.server";
 import { requireGuestIdentity } from "@/lib/guestSession.server";
 import { guestDocumentContent, guestImageContent } from "@/lib/guestMedia.server";
 
@@ -17,8 +17,8 @@ function clientIdentity(visitorId: string): string {
     const header = getRequest().headers.get(trustedHeader);
     address = header?.split(",")[0]?.trim() || null;
   }
-  const secret = process.env.CHAT_GATEWAY_HASH_SECRET || process.env.THREAD_SIGNING_SECRET;
-  if (!secret) throw new Error("Chat gateway signing secret is not configured");
+  const secret = process.env.CHAT_GATEWAY_HASH_SECRET;
+  if (!secret || secret.length < 32) throw new Error("Chat gateway signing secret is not configured");
   return createHmac("sha256", secret).update(address ? `ip:${address}` : `visitor:${visitorId}`).digest("hex");
 }
 
@@ -55,10 +55,14 @@ export interface PublicChatResult {
   latencyMs: number;
 }
 
-export async function executePublicChat(data: PublicChatInput): Promise<PublicChatResult> {
+export async function executePublicChat(data: PublicChatInput, authenticatedUserId?: string): Promise<PublicChatResult> {
   const incoming = getRequest();
   const origin = incoming.headers.get("origin");
-  if (origin && origin !== new URL(incoming.url).origin) throw new Error("FORBIDDEN_ORIGIN");
+  if ((origin && origin !== new URL(incoming.url).origin) || incoming.headers.get("sec-fetch-site") === "cross-site") throw new Error("FORBIDDEN_ORIGIN");
+  const guestKey = process.env.CHAT_GATEWAY_HASH_SECRET;
+  const threadKey = process.env.THREAD_SIGNING_SECRET;
+  if (!guestKey || guestKey.length < 32 || !threadKey || threadKey.length < 32 || guestKey === threadKey)
+    throw new Error("CHAT_SECURITY_NOT_CONFIGURED");
   const requestId = crypto.randomUUID();
   const started = Date.now();
   if (data.attachments?.length) throw new Error("ATTACHMENTS_REQUIRE_AUTH");
@@ -66,110 +70,60 @@ export async function executePublicChat(data: PublicChatInput): Promise<PublicCh
   if ((data.documents?.length || 0) > 1) throw new Error("TOO_MANY_DOCUMENTS");
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { data: agent, error } = await supabaseAdmin.from("bot_agents")
-    .select("id,agent_name,agent_version,is_active")
-    .eq("id", data.agentId).eq("provider", "foundry")
+    .select("id,name,description,agent_name,agent_version,provider,deployment,system_prompt,temperature,max_tokens")
+    .eq("id", data.agentId).in("provider", [...LOCAL_AGENT_PROVIDERS])
     .eq("is_active", true).eq("public_access", true).maybeSingle();
-  if (error || !agent?.agent_name) throw new Error("AGENT_UNAVAILABLE");
+  if (error || !agent) throw new Error("AGENT_UNAVAILABLE");
 
-  const visitorId = requireGuestIdentity();
-  // Fail closed if prices have not been set for the actual Foundry model.
-  const inputRate = Number(process.env.FOUNDRY_INPUT_COST_PER_1M_TOKENS);
-  const outputRate = Number(process.env.FOUNDRY_OUTPUT_COST_PER_1M_TOKENS);
-  const dailyLimit = Number(process.env.CHAT_DAILY_BUDGET_USD || "5");
-  if (!(inputRate > 0 && outputRate > 0 && dailyLimit > 0)) {
-    throw new Error("CHAT_COST_NOT_CONFIGURED");
-  }
-  const imageCount = data.images?.length ?? 0;
-  const pdfCount = data.documents?.length ?? 0;
-  // Conservative reservation. It is never returned to the daily pool even on failure.
-  const reserveUsd = Number(Math.max(pdfCount ? 1 : 0.25,
-    ((16000 + imageCount * 9000 + pdfCount * 50000) * inputRate + 1024 * outputRate) / 1_000_000).toFixed(6));
+  const visitorId = authenticatedUserId || requireGuestIdentity();
+  const visitorScope = authenticatedUserId ? `user:${visitorId}` : `guest:${visitorId}`;
+  const verified = verifyConversation(data.threadId, agent.id, visitorScope);
+  // Only bounded, server-owned history for this visitor and agent is sent to Ollama.
   await enforceGuestLimit(visitorId, data.agentId);
-  const { data: reserved, error: reservationError } = await supabaseAdmin.rpc(
-    "reserve_guest_chat_budget", {
-      p_request_id: requestId,
-      p_reserve_usd: reserveUsd,
-      p_daily_limit_usd: dailyLimit,
-    });
-  if (reservationError) {
-    console.error("[chat-gateway] budget database unavailable", reservationError.code);
-    throw new Error("CHAT_BUDGET_UNAVAILABLE");
+  const messages: LocalMessage[] = [];
+  if (verified) {
+    const { data: stored, error: historyReadError } = await supabaseAdmin.from("chat_guest_state")
+      .select("thread_token,messages")
+      .eq("visitor_id", visitorId).eq("agent_id", agent.id)
+      .gte("updated_at", new Date(Date.now() - 30 * 86400_000).toISOString()).maybeSingle();
+    if (historyReadError) throw new Error("CHAT_HISTORY_UNAVAILABLE");
+    if (stored && stored.thread_token === data.threadId && Array.isArray(stored.messages)) {
+      for (const item of stored.messages.slice(-8)) {
+        if (item && typeof item === "object" && !Array.isArray(item) &&
+          (item.role === "user" || item.role === "assistant") && typeof item.content === "string")
+          messages.push({ role: item.role, content: item.content.slice(0, 1000) });
+      }
+    }
   }
-  if (!reserved) throw new Error("CHAT_DAILY_BUDGET_EXCEEDED");
-  const visitorScope = `guest:${visitorId}`;
-  const conversation = verifyConversation(data.threadId, agent.id, visitorScope);
-  const created = conversation ? null : await foundryRequest<{ id: string }>("/openai/v1/conversations", {
-    method: "POST", body: JSON.stringify({}),
-  });
-  const conversationId = conversation ?? created?.id;
-  if (!conversationId) throw new Error("FOUNDRY_CONVERSATION_FAILED");
-
-  const inputContent: Array<Record<string, unknown>> = [
-    { type: "input_text", text: data.message || "يرجى تحليل الصورة المرفقة." },
-  ];
-  for (const item of data.images ?? []) inputContent.push(guestImageContent(item));
-  for (const doc of data.documents ?? []) inputContent.push(guestDocumentContent(doc));
-  const response = await foundryRequest<{
-    output_text?: string;
-    usage?: { input_tokens?: number; output_tokens?: number; total_tokens?: number };
-    output?: Array<{ type?: string; role?: string; content?: Array<{ type?: string; text?: string | { value?: string } }> }>;
-  }>("/agents/" + encodeURIComponent(agent.agent_name) + "/endpoint/protocols/openai/responses?api-version=v1", {
-    method: "POST",
-    body: JSON.stringify({
-      conversation: conversationId,
-      max_output_tokens: 1024,
-      input: [{ type: "message", role: "user", content: inputContent }],
-    }),
-  });
-  const reply = response.output_text?.trim() ||
-    (response.output || []).filter((o) => o.type === "message" || o.role === "assistant")
-      .flatMap((o) => o.content || [])
-      .map((c) => typeof c.text === "string" ? c.text : c.text?.value || "")
-      .filter(Boolean).join("\n").trim();
-  if (!reply) throw new Error("EMPTY_FOUNDRY_RESPONSE");
+  let content = data.message || "يرجى تحليل المرفق.";
+  for (const doc of data.documents ?? []) {
+    const validated = guestDocumentContent(doc);
+    if (!/^data:text\/(plain|csv);base64,/.test(validated.file_data))
+      throw new Error("UNSUPPORTED_LOCAL_DOCUMENT");
+    const decoded = Buffer.from(validated.file_data.split(",")[1], "base64").toString("utf8");
+    if (decoded.length > 8000) throw new Error("UNSUPPORTED_LOCAL_DOCUMENT");
+    content += "\n\nمحتوى الملف:\n" + decoded;
+  }
+  const images = (data.images ?? []).map(item => guestImageContent(item).image_url.split(",")[1]);
+  messages.push({ role: "user", content, ...(images.length ? { images } : {}) });
+  const response = await ollamaChat(agent, messages);
+  const { reply, inputTokens, outputTokens } = response;
   const latencyMs = Date.now() - started;
-  const inputTokens = response.usage?.input_tokens ?? null;
-  const outputTokens = response.usage?.output_tokens ?? null;
-  const estimatedUsd = inputTokens !== null && outputTokens !== null &&
-    Number.isFinite(inputRate) && Number.isFinite(outputRate)
-    ? Number(((inputTokens * inputRate + outputTokens * outputRate) / 1_000_000).toFixed(6))
-    : null;
-  if (estimatedUsd !== null) {
-    const { error: finalizationError } = await supabaseAdmin.rpc("finalize_guest_chat_budget", {
-      p_request_id: requestId, p_actual_usd: estimatedUsd,
-    });
-    if (finalizationError) console.error("[chat-gateway] budget reconciliation failed", finalizationError.code);
-  }
+  // Local inference has no metered cloud API charge. Keep quota and usage accounting.
+  const conversationId = verified?.startsWith("local_") ? verified : "local_" + crypto.randomUUID();
+  const threadId = signConversation(conversationId, agent.id, visitorScope);
   const { error: metricError } = await supabaseAdmin.from("chat_gateway_usage").insert({
-    request_id: requestId,
-    agent_id: agent.id,
-    outcome: "success",
-    latency_ms: latencyMs,
-    input_tokens: inputTokens,
-    output_tokens: outputTokens,
-    estimated_cost_usd: estimatedUsd,
+    request_id: requestId, agent_id: agent.id, outcome: "success", latency_ms: latencyMs,
+    input_tokens: inputTokens, output_tokens: outputTokens, estimated_cost_usd: null,
   });
-  if (metricError) console.warn(JSON.stringify({
-    event: "public_chat_usage_store_failed", requestId, code: metricError.code,
-  }));
+  if (metricError) console.warn("public_chat_usage_store_failed", requestId, metricError.code);
   const { error: historyError } = await supabaseAdmin.rpc("append_guest_chat_turn", {
-    p_visitor_id: visitorId,
-    p_agent_id: agent.id,
-    p_thread_token: signConversation(conversationId, agent.id, visitorScope),
-    p_message: data.message,
-    p_reply: reply,
+    p_visitor_id: visitorId, p_agent_id: agent.id, p_thread_token: threadId,
+    p_message: data.message, p_reply: reply,
   });
-  if (historyError) console.warn(JSON.stringify({
-    event: "public_chat_history_failed", requestId, code: historyError.code,
-  }));
-  console.info(JSON.stringify({
-    event: "public_chat_completed", requestId, agentId: agent.id, latencyMs,
-    inputTokens, outputTokens, estimatedUsd, reserveUsd,
-    messageChars: data.message.length, replyChars: reply.length,
-  }));
+  if (historyError) console.warn("public_chat_history_failed", requestId, historyError.code);
   return {
-    reply, threadId: signConversation(conversationId, agent.id, visitorScope),
-    agent: { id: agent.id, name: agent.agent_name, version: agent.agent_version },
+    reply, threadId, agent: { id: agent.id, name: agent.agent_name || agent.name, version: agent.agent_version },
     requestId, latencyMs,
   };
 }

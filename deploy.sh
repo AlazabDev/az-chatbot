@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# AZ-Chatbot PM2 deployment, source /mnt/ai/az-chatbot, domain bot.alazab.com.
+# AZ-Chatbot PM2 deployment, source /mnt/ai/az-chatbot, domain chatbot.alazab.com.
 # Reverse proxy / HTTPS are managed separately. No secret files are generated.
 set -Eeuo pipefail
 umask 027
-ROOT=/mnt/ai/az-chatbot
+ROOT=${AZ_CHATBOT_ROOT:-/mnt/ai/az-chatbot}
 NAME=alazab-bot
-LIVE_PORT=3100
-TEST_PORT=3199
+LIVE_PORT=3200
+TEST_PORT=3299
 BASE=$ROOT/.deploy
 RELEASES=$BASE/releases
 CURRENT=$BASE/current
@@ -31,6 +31,29 @@ health(){
     sleep 2
   done
   return 1
+}
+check_runtime(){
+  local key
+  for key in SUPABASE_URL SUPABASE_PUBLISHABLE_KEY VITE_SUPABASE_URL VITE_SUPABASE_PUBLISHABLE_KEY OLLAMA_MODEL; do
+    [[ -n "${!key:-}" ]] || { log "Missing environment: $key" >&2; return 1; }
+  done
+  [[ -n "${SUPABASE_SECRET_KEY:-}${SUPABASE_SERVICE_ROLE_KEY:-}${SUPABASE_SECRET_KEYS:-}" ]] || { log 'Missing Supabase server credential' >&2; return 1; }
+  [[ -n "${THREAD_SIGNING_SECRET:-}" && -n "${CHAT_GATEWAY_HASH_SECRET:-}" && ${#THREAD_SIGNING_SECRET} -ge 32 && ${#CHAT_GATEWAY_HASH_SECRET} -ge 32 && "$THREAD_SIGNING_SECRET" != "$CHAT_GATEWAY_HASH_SECRET" ]] || { log 'Two distinct signing secrets of at least 32 characters required' >&2; return 1; }
+  node --input-type=module <<'NODE'
+try {
+  const base = new URL(process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434');
+  if (base.protocol !== 'http:' || !['127.0.0.1','localhost','[::1]'].includes(base.hostname) || base.username || base.password || base.pathname !== '/' || base.search || base.hash) throw Error();
+  const model = process.env.OLLAMA_MODEL.trim();
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$/.test(model) || model.includes('..') || /(?:[:_-]cloud)(?:[:_-]|$)/i.test(model)) throw Error();
+  const res = await fetch(base.origin + '/api/tags', { redirect: 'error', signal: AbortSignal.timeout(3000) });
+  if (!res.ok) throw Error();
+  const { models } = await res.json();
+  if (!models.some(m => !m.remote_host && !m.remote_model && [model, ...(!model.includes(':') ? [model + ':latest'] : [])].includes(m.name || m.model))) throw Error();
+} catch {
+  console.error('Ollama unavailable or configured model not installed');
+  process.exitCode = 1;
+}
+NODE
 }
 start_app(){
   local app=$1 dir=$2 port=$3
@@ -60,6 +83,11 @@ cleanup(){
 }
 trap cleanup EXIT
 for x in git node bun pm2 curl readlink; do need "$x"; done
+if [[ "$MODE" == check ]]; then
+  check_runtime || die "Runtime prerequisites failed"
+  log "Runtime prerequisites present"
+  exit 0
+fi
 [[ -d "$ROOT/.git" || -f "$ROOT/.git" ]] || die "Missing checkout: $ROOT"
 mkdir -p "$RELEASES"
 log "PM2 account: $(id -un) / $HOME/.pm2"
@@ -84,9 +112,8 @@ case "$MODE" in
     pm2 save --force >/dev/null
     log 'Rollback healthy'
     exit 0 ;;
-  check) check_runtime && log "Runtime prerequisites present"; exit 0 ;;
-  deploy) ;;
-  *) die 'Usage: bash deploy.sh [deploy|status|logs|rollback]' ;;
+  deploy) check_runtime || die "Runtime prerequisites failed" ;;
+  *) die 'Usage: bash deploy.sh [deploy|check|status|logs|rollback]' ;;
 esac
 OLD=$(link_target "$CURRENT")
 if pm2 describe "$NAME" >/dev/null 2>&1 && ! valid "$OLD"; then
@@ -136,5 +163,5 @@ if ! health "$LIVE_PORT"; then
 fi
 SWITCHED=0
 pm2 save --force >/dev/null
-log "SUCCESS $SHORT; bot.alazab.com -> 127.0.0.1:$LIVE_PORT (Nginx separate)"
+log "SUCCESS $SHORT; chatbot.alazab.com -> 127.0.0.1:$LIVE_PORT (Nginx separate)"
 # END AZ-CHATBOT PM2 DEPLOY

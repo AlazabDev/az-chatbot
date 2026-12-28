@@ -48,10 +48,18 @@ describe("signed public visitor identity", () => {
     expect(cookies.set).toHaveBeenCalledOnce();
     const [name, token, options] = cookies.set.mock.calls[0];
     expect(name).toBe("azab_guest_session");
-    expect(options).toMatchObject({ httpOnly: true, sameSite: "strict", path: "/" });
+    expect(options).toMatchObject({ httpOnly: true, sameSite: "lax", path: "/" });
     cookies.value = token;
     expect(requireGuestIdentity()).toBe(id);
     expect(cookies.set).toHaveBeenCalledOnce();
+  });
+
+  it("uses SameSite=None and Secure in production iframes", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      requireGuestIdentity();
+      expect(cookies.set.mock.calls[0][2]).toMatchObject({ httpOnly: true, secure: true, sameSite: "none" });
+    } finally { vi.stubEnv("NODE_ENV", "test"); }
   });
 
   it("fails closed without a signing secret", () => {

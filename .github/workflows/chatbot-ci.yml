@@ -3,9 +3,9 @@ name: Chatbot Quality Gate
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
 
 permissions:
   contents: read
@@ -14,6 +14,10 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || 'https://fjojyzvulhvqeitnaenv.supabase.co' }}
+      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_1DkUo3unghfXpAnrzYhJmQ_7JlBZnBp' }}
+      VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZqb2p5enZ1bGh2cWVpdG5hZW52Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5ODc2MzIsImV4cCI6MjA4NzU2MzYzMn0._Dxrh7K_-e1TGRE82V71nxPcXCP_xu4y7brDSyNdiHw' }}
     steps:
       - uses: actions/checkout@v4
       - name: Validate PM2 deploy.sh

@@ -43,6 +43,7 @@ const codes = {
   INVALID_IMAGE: { status: 400, code: "INVALID_MEDIA" },
   INVALID_GUEST_PDF: { status: 400, code: "INVALID_MEDIA" },
   INVALID_GUEST_DOCUMENT: { status: 400, code: "INVALID_MEDIA" },
+  UNSUPPORTED_LOCAL_DOCUMENT: { status: 400, code: "INVALID_MEDIA" },
   INVALID_MEDIA: { status: 400, code: "INVALID_MEDIA" },
   INVALID_AGENT: { status: 400, code: "INVALID_AGENT" },
   INVALID_REQUEST: { status: 400, code: "INVALID_REQUEST" },
