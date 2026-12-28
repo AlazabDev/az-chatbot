@@ -84,6 +84,7 @@ case "$MODE" in
     pm2 save --force >/dev/null
     log 'Rollback healthy'
     exit 0 ;;
+  check) check_runtime && log "Runtime prerequisites present"; exit 0 ;;
   deploy) ;;
   *) die 'Usage: bash deploy.sh [deploy|status|logs|rollback]' ;;
 esac

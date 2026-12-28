@@ -344,7 +344,7 @@ async function handleAiResponse(
   await sendWhatsAppText(phoneNumberId, fromPhone, replyText);
   await saveOutboundMessage(supabase, tenantId, convId, replyText, "text", true);
 
-  console.log(`✅ AI reply sent to ${fromPhone}: ${replyText.substring(0, 50)}...`);
+  console.log("AI reply sent", { conversationId: convId, responseLength: replyText.length });
 }
 
 // ─── buildSystemPrompt ────────────────────────────────────────────────────────

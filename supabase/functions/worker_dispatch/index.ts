@@ -1,5 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { getMetaApiVersion, requireMetaAccessToken } from "../_shared/meta-env.ts";
+import { readBoundedMedia, validateMediaMimeAndSize } from "../_shared/wa-media-validation.ts";
+import { validateWebhookUrl } from "../_shared/webhook-url.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -170,9 +172,11 @@ async function processWebhookDelivery(supabase: WorkerClient, job: WorkerJob) {
 
   if (!ep || !ep.is_enabled) return;
   if (typeof ep.url !== "string") throw new Error("Webhook endpoint URL not configured");
+  const safeUrl = await validateWebhookUrl(ep.url);
 
-  const response = await fetch(ep.url, {
+  const response = await fetch(safeUrl, {
     method: "POST",
+    redirect: "error",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ event: event_type, data: payload, timestamp: new Date().toISOString() }),
   });
@@ -211,26 +215,30 @@ async function processMedia(supabase: WorkerClient, job: WorkerJob) {
   if (!mediaInfoRes.ok || !mediaInfo.url) {
     throw new Error(`Failed to get media info: ${JSON.stringify(mediaInfo.error || {})}`);
   }
+  const normalizedMime = validateMediaMimeAndSize(
+    mediaInfo.mime_type,
+    typeof mediaInfo.file_size === "number" ? mediaInfo.file_size : undefined,
+  );
 
   // Download media
   const mediaRes = await fetch(mediaInfo.url, {
     headers: { Authorization: `Bearer ${waAccessToken}` },
+    redirect: "error",
   });
 
   if (!mediaRes.ok) throw new Error(`Failed to download media: ${mediaRes.status}`);
 
-  const mediaBuffer = await mediaRes.arrayBuffer();
-  const mediaBytes = new Uint8Array(mediaBuffer);
+  const mediaBytes = await readBoundedMedia(mediaRes, normalizedMime);
 
   // Generate storage key
-  const ext = (mediaInfo.mime_type || "application/octet-stream").split("/").pop() || "bin";
+  const ext = normalizedMime.split("/").pop() || "bin";
   const storageKey = `${tenant_id}/${message_id || "orphan"}/${media_id}.${ext}`;
 
   // Upload to Supabase Storage
   const { error: uploadErr } = await supabase.storage
     .from("wa-media")
     .upload(storageKey, mediaBytes, {
-      contentType: mediaInfo.mime_type || "application/octet-stream",
+      contentType: normalizedMime,
       upsert: true,
     });
 
@@ -283,7 +291,7 @@ async function processMedia(supabase: WorkerClient, job: WorkerJob) {
         const formData = new FormData();
         formData.append(
           "file",
-          new Blob([mediaBytes], { type: mediaInfo.mime_type || "application/octet-stream" }),
+          new Blob([mediaBytes], { type: normalizedMime }),
           fileName,
         );
         formData.append("parent_dir", folderPath);
@@ -326,7 +334,7 @@ async function processMedia(supabase: WorkerClient, job: WorkerJob) {
       .update({
         storage_key: finalStorageKey,
         storage_bucket: finalBucket,
-        mime: mediaInfo.mime_type,
+        mime: normalizedMime,
         size_bytes: mediaBytes.length,
         sha256,
       })
@@ -334,11 +342,11 @@ async function processMedia(supabase: WorkerClient, job: WorkerJob) {
   }
 
   // Update message meta with storage info so frontend can resolve the URL
-  const mediaType = (mediaInfo.mime_type || "").startsWith("image/")
+  const mediaType = normalizedMime.startsWith("image/")
     ? "image"
-    : (mediaInfo.mime_type || "").startsWith("video/")
+    : normalizedMime.startsWith("video/")
       ? "video"
-      : (mediaInfo.mime_type || "").startsWith("audio/")
+      : normalizedMime.startsWith("audio/")
         ? "audio"
         : "document";
 
@@ -357,7 +365,7 @@ async function processMedia(supabase: WorkerClient, job: WorkerJob) {
         ...(oldMeta.media || {}),
         storage_key: storageKey,
         storage_bucket: "wa-media",
-        mime: mediaInfo.mime_type,
+        mime: normalizedMime,
         type: mediaType,
         media_file_id: existingMedia?.id || null,
       },

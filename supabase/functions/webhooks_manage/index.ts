@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { validateWebhookUrl } from "../_shared/webhook-url.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -54,6 +55,7 @@ Deno.serve(async (req) => {
       case "create": {
         const { url, events = [], secret } = body;
         if (!url) return json({ error: "url is required" }, 400);
+        const safeUrl = await validateWebhookUrl(url);
 
         let secretHash = null;
         if (secret) {
@@ -65,7 +67,7 @@ Deno.serve(async (req) => {
 
         const { data: endpoint, error: insertErr } = await serviceClient
           .from("webhook_endpoints")
-          .insert({ tenant_id, url, secret_hash: secretHash, events, is_enabled: true })
+          .insert({ tenant_id, url: safeUrl, secret_hash: secretHash, events, is_enabled: true })
           .select()
           .single();
 
@@ -88,7 +90,7 @@ Deno.serve(async (req) => {
         if (!endpoint_id) return json({ error: "endpoint_id is required" }, 400);
 
         const updates: Record<string, unknown> = {};
-        if (url !== undefined) updates.url = url;
+        if (url !== undefined) updates.url = await validateWebhookUrl(url);
         if (events !== undefined) updates.events = events;
         if (is_enabled !== undefined) updates.is_enabled = is_enabled;
 
@@ -126,6 +128,7 @@ Deno.serve(async (req) => {
           .single();
 
         if (!ep) return json({ error: "Endpoint not found" }, 404);
+        const safeUrl = await validateWebhookUrl(ep.url);
 
         const testPayload = {
           event: "test",
@@ -134,8 +137,9 @@ Deno.serve(async (req) => {
         };
 
         try {
-          const response = await fetch(ep.url, {
+          const response = await fetch(safeUrl, {
             method: "POST",
+            redirect: "error",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(testPayload),
           });

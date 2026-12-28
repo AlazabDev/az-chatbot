@@ -1,6 +1,116 @@
 import type { Operation, Dict, ToolResult } from "./types.ts";
 import { isObject, toolResult } from "./types.ts";
 
+type DaftraBodySchema = Record<string, true | { object: DaftraBodySchema } | { array: DaftraBodySchema }>;
+
+function scalarFields(names: string[]): DaftraBodySchema {
+  return Object.fromEntries(names.map((name) => [name, true])) as DaftraBodySchema;
+}
+
+function resourceFields(name: string, names: string[], nested: DaftraBodySchema = {}): DaftraBodySchema {
+  return { [name]: { object: { ...scalarFields(names), ...nested } } };
+}
+
+const lineItemFields = scalarFields([
+  "id", "item_id", "product_id", "service_id", "name", "item_name", "description", "quantity", "unit", "unit_id",
+  "price", "unit_price", "rate", "amount", "discount", "discount_type", "tax1", "tax2", "tax_amount", "total",
+]);
+
+const invoiceFields = [
+  "client_id", "supplier_id", "purchase_invoice_id", "invoice_id", "branch_id", "staff_id", "date", "due_date",
+  "invoice_number", "reference", "currency_code", "currency_rate", "description", "notes", "terms", "status",
+  "subtotal", "discount", "discount_type", "tax1", "tax2", "total", "payment_method", "is_draft",
+];
+
+const WRITE_BODY_SCHEMAS: Record<string, DaftraBodySchema> = {
+  put_credit_notes_id_format: resourceFields("CreditNote", [
+    ...invoiceFields, "client_id", "original_invoice_id", "reason",
+  ], {
+    items: { array: lineItemFields },
+    CreditNoteItem: { array: lineItemFields },
+  }),
+  put_purchase_refunds_id_format: resourceFields("PurchaseRefund", [
+    ...invoiceFields, "supplier_id", "purchase_invoice_id", "refund_number", "reason",
+  ], {
+    items: { array: lineItemFields },
+    PurchaseRefundItem: { array: lineItemFields },
+  }),
+  post_site_payment_gateway: resourceFields("SitePaymentGateway", [
+    "id", "name", "gateway", "gateway_id", "type", "description", "is_active", "enabled", "status", "mode",
+    "currency", "sort_order", "show_on_checkout", "public_key",
+  ], {
+    settings: { object: scalarFields(["public_key", "merchant_id", "mode", "currency", "sandbox", "environment", "return_url", "cancel_url", "webhook_url"]) },
+  }),
+  post_invoices: resourceFields("Invoice", invoiceFields, {
+    items: { array: lineItemFields },
+    InvoiceItem: { array: lineItemFields },
+  }),
+  post_clients_format: resourceFields("Client", [
+    "first_name", "last_name", "name", "email", "phone1", "phone2", "mobile", "address1", "address2", "city",
+    "state", "country", "zip", "company", "website", "tax_number", "vat_number", "commercial_register", "notes", "type",
+  ]),
+  put_purchase_invoices_id_format: resourceFields("PurchaseInvoice", [
+    ...invoiceFields, "supplier_id", "purchase_order_id", "reference_number",
+  ], {
+    items: { array: lineItemFields },
+    PurchaseInvoiceItem: { array: lineItemFields },
+  }),
+  post_v2_api_bookings: scalarFields([
+    "client_id", "customer_id", "service_id", "service_ids", "staff_id", "employee_id", "branch_id", "date", "time",
+    "start_at", "end_at", "start_time", "end_time", "duration", "name", "phone", "phone_number", "email", "notes", "status",
+  ]),
+  post_bookings_add: scalarFields([
+    "client_id", "customer_id", "service_id", "service_ids", "staff_id", "employee_id", "branch_id", "date", "time",
+    "start_at", "end_at", "start_time", "end_time", "duration", "name", "phone", "phone_number", "email", "notes", "status",
+  ]),
+  post_credit_usage: resourceFields("CreditUsage", [
+    "client_id", "credit_type_id", "credit_type_package_id", "quantity", "amount", "date", "reference", "notes",
+    "status", "invoice_id", "branch_id",
+  ]),
+  post_charge_usage: resourceFields("ChargeUsage", [
+    "client_id", "credit_type_id", "credit_type_package_id", "quantity", "amount", "date", "reference", "notes",
+    "status", "invoice_id", "branch_id",
+  ]),
+  post_credit_type: resourceFields("CreditType", [
+    "name", "description", "unit", "price", "amount", "quantity", "validity", "validity_days", "is_active", "type",
+  ]),
+  post_credit_type_package: resourceFields("CreditTypePackage", [
+    "name", "description", "credit_type_id", "quantity", "price", "currency", "validity", "validity_days", "is_active",
+    "duration", "unit",
+  ]),
+};
+
+function sanitizeBodyObject(value: unknown, schema: DaftraBodySchema, path: string): Dict {
+  if (!isObject(value)) throw new Error(`${path} must be an object`);
+  const sanitized: Dict = {};
+  for (const [key, entry] of Object.entries(value)) {
+    const rule = schema[key];
+    if (!rule) throw new Error(`Unsupported field in ${path}`);
+    if (rule === true) {
+      if (Array.isArray(entry)) {
+        if (entry.length > 200 || entry.some((item) => item !== null && typeof item === "object"))
+          throw new Error(`Invalid list in ${path}`);
+      } else if (entry !== null && typeof entry === "object") {
+        throw new Error(`Invalid value in ${path}`);
+      }
+      sanitized[key] = entry;
+    } else if ("object" in rule) {
+      sanitized[key] = sanitizeBodyObject(entry, rule.object, `${path}.${key}`);
+    } else {
+      if (!Array.isArray(entry) || entry.length > 200) throw new Error(`Invalid list in ${path}.${key}`);
+      sanitized[key] = entry.map((item, index) => sanitizeBodyObject(item, rule.array, `${path}.${key}[${index}]`));
+    }
+  }
+  if (Object.keys(sanitized).length === 0) throw new Error(`${path} must contain supported fields`);
+  return sanitized;
+}
+
+export function sanitizeDaftraWriteBody(operationId: string, body: unknown): unknown {
+  const schema = WRITE_BODY_SCHEMAS[operationId];
+  if (!schema) return body;
+  return sanitizeBodyObject(body, schema, "body");
+}
+
 /**
  * تنظيف البيانات بازالة الحقول الفارغة والـ null لتوفير التوكنز
  */
@@ -97,24 +207,30 @@ export async function callDaftra(op: Operation, args: Dict): Promise<ToolResult>
 
   const timeout = Math.min(120000, Math.max(1000, Number(Deno.env.get("DAFTRA_TIMEOUT") || 60) * 1000));
   const method = op.m.toUpperCase();
+  let requestBody: unknown;
+  try {
+    requestBody = args.body === undefined ? undefined : sanitizeDaftraWriteBody(op.id, args.body);
+  } catch (error) {
+    return toolResult(error instanceof Error ? error.message : "Invalid write body", true);
+  }
   if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) return toolResult("Unsupported HTTP method", true);
 
   const isWrite = method !== "GET" || /update_|convert_to_|activate|\/lock|\/unlock|\/delete\//i.test(op.p);
   if (isWrite && Deno.env.get("ENABLE_WRITE_TOOLS") !== "true")
     return toolResult("Write tools disabled by ENABLE_WRITE_TOOLS", true);
   if (isWrite && Deno.env.get("DRY_RUN") === "true")
-    return toolResult({ dry_run: true, method, url: url.toString(), body: args.body }, false);
+    return toolResult({ dry_run: true, method, url: url.toString(), body: requestBody }, false);
 
   try {
     let payload: string | undefined;
-    if (method !== "GET" && args.body !== undefined) {
+    if (method !== "GET" && requestBody !== undefined) {
       if (op.p === "/v2/oauth/token") {
         const form = new URLSearchParams();
-        for (const [k, v] of Object.entries(args.body as Dict)) form.set(k, String(v));
+        for (const [k, v] of Object.entries(requestBody as Dict)) form.set(k, String(v));
         payload = form.toString();
         headers["Content-Type"] = "application/x-www-form-urlencoded";
       } else {
-        payload = JSON.stringify(args.body);
+        payload = JSON.stringify(requestBody);
         headers["Content-Type"] = "application/json";
       }
     }

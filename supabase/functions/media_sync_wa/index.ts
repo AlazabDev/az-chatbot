@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { getMetaApiVersion, requireMetaAccessToken } from "../_shared/meta-env.ts";
+import { readBoundedMedia, validateMediaMimeAndSize } from "../_shared/wa-media-validation.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -17,22 +18,27 @@ function json(body: unknown, status = 200) {
 const WA_API_VERSION = getMetaApiVersion();
 const WA_ACCESS_TOKEN = requireMetaAccessToken();
 
-async function downloadMediaFromWA(mediaId: string): Promise<{ url: string; mime: string } | null> {
+async function downloadMediaFromWA(mediaId: string): Promise<{ url: string; mime: string; fileSize?: number } | null> {
   // Step 1: Get media URL
   const metaRes = await fetch(`https://graph.facebook.com/${WA_API_VERSION}/${mediaId}`, {
     headers: { Authorization: `Bearer ${WA_ACCESS_TOKEN}` },
   });
   if (!metaRes.ok) return null;
   const meta = await metaRes.json();
-  return { url: meta.url, mime: meta.mime_type };
+  return {
+    url: meta.url,
+    mime: meta.mime_type,
+    ...(typeof meta.file_size === "number" ? { fileSize: meta.file_size } : {}),
+  };
 }
 
-async function fetchMediaBlob(url: string): Promise<ArrayBuffer | null> {
+async function fetchMediaBlob(url: string, mime: string): Promise<Uint8Array | null> {
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${WA_ACCESS_TOKEN}` },
+    redirect: "error",
   });
   if (!res.ok) return null;
-  return res.arrayBuffer();
+  return readBoundedMedia(res, mime);
 }
 
 type MediaKind = "image" | "video" | "audio" | "document" | "sticker" | "other";
@@ -181,21 +187,22 @@ Deno.serve(async (req) => {
           continue;
         }
 
-        const blob = await fetchMediaBlob(mediaMeta.url);
+        const normalizedMime = validateMediaMimeAndSize(mediaMeta.mime, mediaMeta.fileSize);
+        const blob = await fetchMediaBlob(mediaMeta.url, normalizedMime);
         if (!blob) {
           errors.push(`Failed to download media for message ${msg.id}`);
           continue;
         }
 
-        const ext = mimeToExt(mediaMeta.mime);
+        const ext = mimeToExt(normalizedMime);
         const storageKey = `${tenant_id}/${msg.id}.${ext}`;
-        const kind = mimeToKind(mediaMeta.mime);
+        const kind = mimeToKind(normalizedMime);
 
         // Upload to Supabase storage
         const { error: uploadErr } = await serviceClient.storage
           .from("wa-media")
           .upload(storageKey, blob, {
-            contentType: mediaMeta.mime,
+            contentType: normalizedMime,
             upsert: true,
           });
 
@@ -209,7 +216,7 @@ Deno.serve(async (req) => {
           tenant_id: msg.tenant_id,
           message_id: msg.id,
           kind,
-          mime: mediaMeta.mime,
+          mime: normalizedMime,
           storage_bucket: "wa-media",
           storage_key: storageKey,
           size_bytes: blob.byteLength,

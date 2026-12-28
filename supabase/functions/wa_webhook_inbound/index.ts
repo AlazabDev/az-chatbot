@@ -1,6 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { getMetaAppSecret, getWebhookVerifyToken } from "../_shared/meta-env.ts";
 import { verifyMetaSignature } from "../_shared/meta-signature.mjs";
+import { normalizeAllowedMime } from "../_shared/wa-media-validation.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -329,25 +330,29 @@ Deno.serve(async (req) => {
             // If media, enqueue processing
             if (hasMedia) {
               const mediaInfo = msg[msg.type];
-
-              await supabase.from("media_files").insert({
-                tenant_id: tenantId,
-                message_id: insertedMsg.id,
-                kind: msg.type === "sticker" ? "sticker" : msg.type,
-                mime: mediaInfo?.mime_type || null,
-                storage_key: null,
-              });
-
-              await supabase.from("job_queue").insert({
-                tenant_id: tenantId,
-                job_type: "MEDIA_PROCESS",
-                payload: {
+              const normalizedMime = normalizeAllowedMime(mediaInfo?.mime_type);
+              if (normalizedMime) {
+                await supabase.from("media_files").insert({
                   tenant_id: tenantId,
                   message_id: insertedMsg.id,
-                  media_id: mediaInfo?.id,
-                  mime_type: mediaInfo?.mime_type,
-                },
-              });
+                  kind: msg.type === "sticker" ? "sticker" : msg.type,
+                  mime: normalizedMime,
+                  storage_key: null,
+                });
+
+                await supabase.from("job_queue").insert({
+                  tenant_id: tenantId,
+                  job_type: "MEDIA_PROCESS",
+                  payload: {
+                    tenant_id: tenantId,
+                    message_id: insertedMsg.id,
+                    media_id: mediaInfo?.id,
+                    mime_type: normalizedMime,
+                  },
+                });
+              } else {
+                console.warn("WhatsApp media skipped: unsupported file type");
+              }
             }
           }
 
